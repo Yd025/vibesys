@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from fpga_hls.devices import ResourceClass, UnknownDeviceError, device
 from fpga_hls.flow import CheckPassed, FailureKind, Plan, StageFailure, Stop, evaluate
-from fpga_hls.toolchain import HlsJob
+from fpga_hls.toolchain import HlsJob, Stage
 from fpga_hls.verdict import TIMING, CorrectnessFailed, Feasible, Infeasible
 from fpga_hls.vitis import VitisHlsToolchain
 
@@ -117,7 +117,14 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("check", "measure"):
         sub = commands.add_parser(name)
         sub.add_argument("--top", required=True, help="the kernel's top function")
-        sub.add_argument("--kernel", action="append", required=True, type=Path)
+        kernel = sub.add_mutually_exclusive_group(required=True)
+        kernel.add_argument("--kernel", action="append", type=Path, help="one kernel source")
+        kernel.add_argument(
+            "--kernel-dir",
+            type=Path,
+            help="every C/C++ source in this directory, relative to --workspace",
+        )
+        sub.add_argument("--workspace", type=Path, help="the candidate's checkout")
         sub.add_argument("--testbench", action="append", required=True, type=Path)
         sub.add_argument("--part", required=True)
         sub.add_argument("--clock-ns", required=True, type=float)
@@ -148,19 +155,55 @@ def _work_dir(requested: Path | None) -> Iterator[Path]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+_KERNEL_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
+
+
+def _kernel_sources(args: argparse.Namespace) -> tuple[Path, ...]:
+    """The kernel sources: named one by one, or every source in the candidate's directory.
+
+    A task names the candidate's directory rather than its files, so the files the
+    candidate edits are found inside its workspace, never listed as task inputs.
+    Symbolic links are skipped, so a candidate cannot point the flow at a task file.
+    """
+    if args.kernel:
+        return tuple(args.kernel)
+    if args.workspace is None:
+        message = "--kernel-dir needs --workspace"
+        raise ValueError(message)
+    directory = args.workspace / args.kernel_dir
+    if not directory.is_dir():
+        return ()
+    return tuple(
+        sorted(
+            p
+            for p in directory.iterdir()
+            if p.suffix in _KERNEL_SUFFIXES and p.is_file() and not p.is_symlink()
+        )
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run ``check`` or ``measure``; the return value is the process exit status."""
     args = _parser().parse_args(argv)
     try:
         target = device(args.part)
+        kernels = _kernel_sources(args)
+    except (UnknownDeviceError, ValueError) as error:
+        sys.stderr.write(f"fpga-hls: {error}\n")
+        return CheckExit.USAGE
+    if not kernels:
+        failed = CorrectnessFailed(stage=Stage.CSIM, message="no kernel sources")
+        stop = Stop(failed, f"stopped before csim: no C/C++ sources in {args.kernel_dir}")
+        return _finish(args, stop)
+    try:
         job = HlsJob(
             top=args.top,
-            kernel_sources=tuple(args.kernel),
+            kernel_sources=kernels,
             testbench_sources=tuple(args.testbench),
             part=args.part,
             clock_period_ns=args.clock_ns,
         )
-    except (UnknownDeviceError, ValueError) as error:
+    except ValueError as error:
         sys.stderr.write(f"fpga-hls: {error}\n")
         return CheckExit.USAGE
     if args.command == "check":
@@ -170,6 +213,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     with _work_dir(args.work_dir) as work:
         toolchain = VitisHlsToolchain(job, work, vitis_run=args.vitis_run)
         stop = evaluate(plan, target, toolchain, job.top)
+    return _finish(args, stop)
+
+
+def _finish(args: argparse.Namespace, stop: Stop) -> int:
+    """Report ``stop`` on stderr and as the command's exit status or record stream."""
     sys.stderr.write(f"fpga-hls {args.command}: {stop.reason}\n")
     for note in stop.notes:
         sys.stderr.write(f"fpga-hls note: {note}\n")
