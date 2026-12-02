@@ -232,3 +232,31 @@ def test_an_unknown_part_is_a_usage_error_before_any_tool_runs(tmp_path: Path) -
     argv += ["--part", "xc7z020clg400-1", "--clock-ns", "10"]
     argv += ["--vitis-run", str(tmp_path / "never-run")]
     assert main(argv) == CheckExit.USAGE
+
+
+@given(
+    files=st.lists(st.sampled_from(["k.h", "notes.md", "k.hpp", "build.tcl"]), unique=True),
+)
+def test_a_candidate_directory_without_sources_is_the_candidate_failure(
+    files: list[str], tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Headers and other files are not kernel sources; with none, no tool runs."""
+    workspace = tmp_path_factory.mktemp("workspace")
+    (workspace / "src").mkdir()
+    for name in files:
+        (workspace / "src" / name).write_text("// not a source\n", encoding="utf-8")
+    output = workspace / "result.jsonl"
+    argv = ["measure", "--top", "k", "--workspace", str(workspace), "--kernel-dir", "src"]
+    argv += ["--testbench", str(workspace / "tb.cpp"), "--part", "xc7a35tcpg236-1"]
+    argv += ["--clock-ns", "10", "--vitis-run", str(workspace / "never-run")]
+    argv += ["--vs-output", str(output)]
+    assert main(argv) == 1
+    measurement = read_measurement(parse_records(output.read_text(encoding="utf-8")))
+    assert measurement.error_kind is ErrorKind.REQUIREMENT_NOT_MET
+    assert measurement.requirement == "correct-results"
+
+
+def test_a_kernel_directory_needs_a_workspace(tmp_path: Path) -> None:
+    argv = ["check", "--top", "k", "--kernel-dir", "src", "--testbench", str(tmp_path)]
+    argv += ["--part", "xc7a35tcpg236-1", "--clock-ns", "10"]
+    assert main(argv) == CheckExit.USAGE

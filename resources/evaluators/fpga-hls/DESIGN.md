@@ -45,8 +45,14 @@ The package exposes one entrypoint, `fpga-hls`, with two commands. A task's
 synthesis and co-simulation; it exits 0 only when every stage passed. A task's
 `[measure]` runs `fpga-hls measure`: C simulation, synthesis, co-simulation and
 implementation, and writes an evaluator result protocol 2 stream to
-`--vs-output`. Both take `--top`, `--kernel` (repeatable), `--testbench`
-(repeatable), `--part` and `--clock-ns`.
+`--vs-output`. Both take `--top`, `--testbench` (repeatable), `--part` and
+`--clock-ns`, and the kernel as either `--kernel` (repeatable) or
+`--workspace ${PROJECT_ROOT} --kernel-dir <dir>`: every C/C++ source in that
+directory of the candidate's checkout, skipping symbolic links. Tasks use the
+second form, so the files the candidate edits are found in its workspace
+rather than listed as task inputs, which the trust-policy check keeps
+read-only. A directory with no sources is the candidate's failure, decided
+before any tool runs.
 
 Measure always co-simulates, because co-simulation is the only latency the
 candidate cannot change with pragmas. A feasible design reports
