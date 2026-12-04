@@ -26,11 +26,10 @@ This module is the single owner of the setting's syntax and of the
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from vs_sim.api import DISCARD
+from vs_sim.api import DISCARD, ProcessTimeoutError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -160,7 +159,7 @@ def _inspect_internal(docker: DockerCli, network: str) -> bool:
     command = ["docker", "network", "inspect", "--format", "{{.Internal}}", network]
     try:
         result = docker.run(command, timeout_seconds=_INSPECT_TIMEOUT_S, output=DISCARD)
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except (OSError, ProcessTimeoutError) as error:
         message = f"could not inspect Docker network {network!r} named in {NETWORKS_ENV}: {error}"
         raise DockerNetworkUnavailableError(message) from error
     answer = result.stdout.strip()

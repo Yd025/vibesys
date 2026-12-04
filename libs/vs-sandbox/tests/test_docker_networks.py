@@ -4,6 +4,7 @@ Containers start on ``FakeDockerEngine``, which holds only the networks a test
 creates and fails ``docker run --network`` for any other, as the daemon does.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,8 @@ from vs_sandbox.api import (
     parse_network_attachments,
 )
 from vs_sandbox.api.testing import FakeDockerEngine
-from vs_sim.api import DISCARD, SubprocessPipedProcessLauncher
-from vs_sim.api.testing import SimThreads
+from vs_sim.api import DISCARD
+from vs_sim.api.testing import FakePipedProcessLauncher, SimThreads
 
 _LICENSED_MAC = "02:00:00:f9:a1:35"
 
@@ -37,14 +38,11 @@ _attachment_lists = st.lists(
 )
 
 
-@given(_attachment_lists, st.booleans())
+@given(_attachment_lists, st.sampled_from([str.lower, str.upper]))
 def test_a_setting_reads_back_as_the_attachments_it_names_in_order(
-    entries: list[tuple[str, str | None]], upper_case: bool
+    entries: list[tuple[str, str | None]], letter_case: Callable[[str], str]
 ) -> None:
-    text = ", ".join(
-        name if mac is None else f"{name}@{mac.upper() if upper_case else mac}"
-        for name, mac in entries
-    )
+    text = ", ".join(name if mac is None else f"{name}@{letter_case(mac)}" for name, mac in entries)
 
     attachments = parse_network_attachments(text)
 
@@ -81,7 +79,7 @@ def test_a_malformed_setting_is_refused_naming_the_variable_and_the_entry(
 
 
 def _engine(tmp_path: Path) -> FakeDockerEngine:
-    return FakeDockerEngine(tmp_path / "engine", launcher=SubprocessPipedProcessLauncher())
+    return FakeDockerEngine(tmp_path / "engine", launcher=FakePipedProcessLauncher())
 
 
 def _sandbox(
@@ -170,7 +168,7 @@ def test_a_missing_network_is_refused_before_any_container_naming_it(tmp_path: P
     engine.holds_network("license", internal=True)
     sandbox = _sandbox(tmp_path, engine, parse_network_attachments("egress,license"))
 
-    with pytest.raises(DockerNetworkUnavailableError, match="'egress'.*not found"):
+    with pytest.raises(DockerNetworkUnavailableError, match=r"'egress'.*not found"):
         sandbox.start(output=DISCARD)
 
     assert engine.containers() == ()

@@ -529,7 +529,7 @@ class FakeDockerEngine:
                 "docker: Error response from daemon: failed to set up container networking:"
                 f" network {missing[0]} not found\n"
             )
-            return subprocess.CompletedProcess(arguments, _RUN_ERROR_EXIT, "", stderr)
+            return docker_result(returncode=_RUN_ERROR_EXIT, stderr=stderr)
         if runtime is not None and runtime not in self._runtimes:
             stderr = (
                 f"docker: Error response from daemon: unknown or invalid runtime name: {runtime}.\n"
