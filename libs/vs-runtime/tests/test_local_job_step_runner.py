@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vs_core.api import DecisionId, ObservationStatus, RequestId, SubmitMeasurement
+from vs_core.api import (
+    DecisionId,
+    ObservationStatus,
+    RequestId,
+    ResourceId,
+    SubmitMeasurement,
+)
 from vs_core.api.recovery import Cancelled, CancelReason, Finished
 from vs_evaluation.api import ResourceRequirements
 from vs_runtime.api import AccuracyEvaluation, PollingEvaluationExecutor
@@ -356,6 +362,10 @@ def test_a_step_that_reuses_a_finished_submission_launches_nothing(tmp_path: Pat
         assert isinstance(again, Finished)
         assert again.observation.request_id == reusing
         assert {item.reused_from for item in again.report.evidence} == {source}
+        # Its own resource: under the source's, core takes the report for the source run's
+        # and the reusing submission never ends, so the comparison it answers never settles.
+        assert again.observation.resource_id == ResourceId(root=handle_of_life(reusing, 0))
+        assert again.observation.resource_id != first.observation.resource_id
 
     world.run(main())
     assert len(world.evaluation.accuracy_calls) == 1

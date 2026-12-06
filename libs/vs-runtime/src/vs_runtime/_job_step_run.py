@@ -35,6 +35,7 @@ from vs_runtime._core_identity import core_named
 from vs_runtime._core_requests import payload_digest_of
 from vs_runtime._evaluation_jobs import (
     RejectedPlanError,
+    handle_for,
     job_view,
     measurement_request,
 )
@@ -143,12 +144,15 @@ class JobStepRun:
     async def read_ended(self, step: Request, tag: RequestId, source: str) -> StepResult:
         """The result of ``step`` read from the ended job of ``source``, which it reuses.
 
-        A job that is not seen ended is a refusal, so core measures afresh.
+        The result names the reusing submission's own resource (``handle_for``), never the
+        source's: core keys a job by its resource, so a report under the source's resource
+        is taken for that run's and the reusing submission never ends. A job that is not
+        seen ended is a refusal, so core measures afresh.
         """
         submission = submission_of(step)
         polled = await self._executor.poll(source)
         if polled.phase is PollPhase.ENDED:
-            return self._finished(polled, submission, tag, source)
+            return self._finished(polled, submission, tag, handle_for(tag))
         return self._refused(submission, tag, _UNREADABLE_RUN, MeasurementFailure.INFRASTRUCTURE)
 
     async def _until_change_or_cancel(self, handle: str, cancel: CancelSignal) -> None:
