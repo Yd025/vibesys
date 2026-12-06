@@ -1,3 +1,9 @@
 [[objective]]
 name = "latency_cycles"
 direction = "min"
+
+# Co-simulation latency is deterministic: repeated measurements agree exactly.
+# A task that declares no noise floor gets a verdict only from runs that differ,
+# so every comparison here would stay inconclusive and keep re-measuring.
+[pareto]
+relative_noise = 0.01
