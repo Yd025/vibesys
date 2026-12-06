@@ -28,6 +28,7 @@ from vs_agent.api.testing import FakeAgentClient
 from vs_core.api import StopMode
 from vs_runtime.api.infrastructure import (
     CapacityHandling,
+    GateClocks,
     QuotaAction,
     QuotaPolicy,
     RunControlChannel,
@@ -117,7 +118,7 @@ class _Run:
             control=control,
             events=self.sink,
             handling=CapacityHandling.for_policy(self.policy, threads, self.timer),
-            clock=self.clock,
+            clocks=GateClocks(epoch=self.clock, run=self.clock),
         )
         return threads.run(
             lambda: [

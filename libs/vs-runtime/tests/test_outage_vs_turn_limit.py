@@ -13,6 +13,9 @@ reaches ``turn_time``, by the rule core applies (``vs_core``'s ``held_limit``).
 Once the outage outlasts its budget under the ``pause`` or ``wait`` policy, the gate pauses the
 run for the operator rather than give the turn up, and the turn is sent again on resume.
 
+As in production, core counts on the run clock, which reads run seconds (zero when the turn
+starts here), while the gate times its waits on the epoch: the gate reports holds on core's clock.
+
 Virtual time, simulated threads, the production gate and timer; the provider is the Fake one.
 """
 
@@ -42,6 +45,7 @@ from vs_core.api import StopMode, held_limit
 from vs_runtime.api.infrastructure import (
     PROVIDER_OUTAGE,
     CapacityHandling,
+    GateClocks,
     QuotaAction,
     QuotaPolicy,
     RunControlChannel,
@@ -77,6 +81,16 @@ def _outage() -> AgentQuotaError:
     return AgentQuotaError(
         "claude", QuotaCondition.UNAVAILABLE, "API Error: 503 No available accounts"
     )
+
+
+class _RunClock:
+    """Core's clock: run seconds on ``wall``, zero at ``START``, as the run clock reads them."""
+
+    def __init__(self, wall: VirtualClock) -> None:
+        self._wall = wall
+
+    def now(self) -> float:
+        return self._wall.now() - START
 
 
 def credited_limit(stated: float, hold: CapacityHold | None) -> float:
@@ -127,11 +141,13 @@ class _Turn:
     cut_at: list[float] = field(default_factory=list)
     """When the modelled core cancelled the turn at its limit (the Fake send runs on regardless)."""
     threads: SimThreads = field(init=False)
+    run_clock: _RunClock = field(init=False)
     control: RunControlChannel = field(init=False)
     client: AgentClient = field(init=False)
 
     def __post_init__(self) -> None:
         self.threads = SimThreads(self.clock)
+        self.run_clock = _RunClock(self.clock)
         self.control = create_run_control_channel(
             FakeRunControlEventSink(on_transition=self.transitions.append), threads=self.threads
         )
@@ -157,7 +173,7 @@ class _Turn:
             control=self.control,
             events=self.sink,
             handling=CapacityHandling.for_policy(self.policy, self.threads),
-            clock=self.clock,
+            clocks=GateClocks(epoch=self.clock, run=self.run_clock),
         )
 
     def latest(self) -> CapacityHold | None:
@@ -174,7 +190,7 @@ class _Turn:
             paused_at: float | None = None
             while not self.ended:
                 now = self.clock.now()
-                if now >= credited_limit(START + turn_time, self.latest()):
+                if self.run_clock.now() >= credited_limit(turn_time, self.latest()):
                     self.cut_at.append(now)
                     self.client.cancel_session(AgentSessionKey(SessionScope.ROLE, ROLE))
                     return
@@ -234,9 +250,9 @@ def test_an_outage_shorter_than_the_budget_never_fails_a_turn(
         return
     # The hold spans the turn's stay at the gate: from its first stop to its last release.
     final = turn.holds[-1]
-    assert final.since == pytest.approx(START + send_s)
+    assert final.since == pytest.approx(send_s)
     assert final.released_at is not None
-    assert final.released_at >= START + outage - send_s
+    assert final.released_at >= outage - send_s
 
 
 @pytest.mark.regression
@@ -380,6 +396,35 @@ def test_an_outage_past_its_budget_late_in_a_turn_never_fails_it(
     assert turn.ended == ["plan"]
     assert turn.sink.abandoned == []
     assert RunControlTransitionKind.PAUSED in [t.kind for t in turn.transitions]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("resets_after", [3 * 3600.0, 4 * 3600.0 + 120.0], ids=["3h", "4h"])
+def test_a_quota_pause_longer_than_the_turn_does_not_cut_it(resets_after: float) -> None:
+    """A rate limit stops an implementer turn (limit 2 h) seconds in, and the run pauses for the
+    operator until the window resets hours later; on resume the turn is sent again and served.
+
+    Before, the gate reported the hold on the epoch and core read it on the run clock, so the
+    parked hold looked as if it began after the turn's own time ran out: core credited nothing,
+    cut the turn at its 2 h limit mid-pause, and a fresh turn stopped on the same quota again
+    (seen on an unattended run: three implementer turns lost in a row, two hours apart).
+    """
+    resets_at = START + resets_after
+
+    def rate_limited(turn: _Turn) -> None:
+        turn.threads.sleep(5.0)
+        if turn.clock.now() < resets_at:
+            raise AgentQuotaError(
+                "claude", QuotaCondition.RATE_LIMITED, "session limit", resets_at=resets_at
+            )
+
+    turn = _Turn(QuotaPolicy(QuotaAction.PAUSE), 0.0, 5.0, provider=rate_limited)
+    turn.play(7200.0, operator_resumes_after=resets_after)
+
+    assert turn.cut_at == []
+    assert turn.ended == ["plan"]
+    assert turn.sink.abandoned == []
+    assert any(hold.parked for hold in turn.holds)
 
 
 @dataclass

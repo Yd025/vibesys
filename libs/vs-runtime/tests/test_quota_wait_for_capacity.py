@@ -21,6 +21,7 @@ from vs_agent.api.testing import FakeAgentClient
 from vs_runtime.api.infrastructure import (
     RESET_MARGIN_SECONDS,
     CapacityHandling,
+    GateClocks,
     QuotaPolicy,
     RunControlChannel,
     RunControlTransition,
@@ -126,7 +127,7 @@ class _Run:
             control=control,
             events=self.sink,
             handling=CapacityHandling.for_policy(self.policy, threads, self.timer),
-            clock=ManualClock(START),
+            clocks=GateClocks(epoch=ManualClock(START), run=ManualClock(START)),
         )
         threads.run(
             lambda: client.invoke_text(

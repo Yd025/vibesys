@@ -54,6 +54,7 @@ from vs_runtime.api.infrastructure import (
     AgentExecutionConfiguration,
     BlockingOperations,
     CapacityHandling,
+    GateClocks,
     QuotaPolicy,
     RunHostComponents,
     StateBuildStore,
@@ -609,7 +610,7 @@ class _ProductHostFactory:
             handling=CapacityHandling.for_policy(
                 self.request.config.agent.quota.to_policy(), self.integration.threads
             ),
-            clock=self.timing.clock,
+            clocks=GateClocks(epoch=self.timing.clock, run=self.integration.events.run_clock),
         )
         return _ProviderAgents(environment, client)
 

@@ -47,7 +47,12 @@ from vs_runtime._bundled_paths import (
     resolve_bundled_tree,
     resolve_packaged_tree,
 )
-from vs_runtime._capacity_gate import CapacityHandling, CapacityTimer, install_capacity_gate
+from vs_runtime._capacity_gate import (
+    CapacityHandling,
+    CapacityTimer,
+    GateClocks,
+    install_capacity_gate,
+)
 from vs_runtime._container_runtime_policy import DockerInDockerUnsupportedError
 from vs_runtime._docker_evaluator_tools import (
     DockerToolBuilder,
@@ -589,6 +594,7 @@ __all__ = [
     "FrameworkValidationResult",
     "FreshProjectError",
     "FreshProjectErrorKind",
+    "GateClocks",
     "GitSourceMaterialization",
     "GiveUp",
     "Hold",

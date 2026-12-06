@@ -53,6 +53,7 @@ from vs_runtime.api.infrastructure import (
     ControlAck,
     ControlRequest,
     ControlStatus,
+    GateClocks,
     PauseNowRequest,
     PauseRequest,
     QuotaAction,
@@ -645,7 +646,7 @@ def test_cancelling_the_turn_that_waits_for_capacity_ends_the_pause_in_core_too(
         control=channel,
         events=NullAgentEventSink(),
         handling=CapacityHandling.for_policy(policy, threads),
-        clock=clock,
+        clocks=GateClocks(epoch=clock, run=clock),
     )
     gate = client.gate
     assert gate is not None
