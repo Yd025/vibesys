@@ -491,8 +491,9 @@ class ClientAgentSessions:
     def bind(self, key: AgentSessionKey, spec: AgentSessionSpec, turn: AgentTurnRequest) -> None:
         """Bind fixed session configuration and the requested turn response schema.
 
-        Only the response schema may change between turns. Active dispatch and
-        all session, identity, and other turn configuration remain fenced.
+        Only the response schema and the step tag may change between turns: each step
+        that asks a turn of the session marks its own agent processes. Active dispatch
+        and all session, identity, and other turn configuration remain fenced.
         """
         if not key.durable:
             detail = f"session key {key} is not durable"
@@ -505,7 +506,8 @@ class ClientAgentSessions:
                 and (
                     key in self._active_keys
                     or old[0] != spec
-                    or replace(old[1], output_schema=turn.output_schema) != turn
+                    or replace(old[1], output_schema=turn.output_schema, step_tag=turn.step_tag)
+                    != turn
                 )
             ):
                 detail = f"session key {key} is already bound"

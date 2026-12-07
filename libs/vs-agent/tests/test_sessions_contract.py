@@ -355,6 +355,23 @@ def test_changed_bound_configuration_and_checkpoint_never_start_fresh(harness: _
     assert harness.boundary.calls == 1
 
 
+def test_each_step_continues_the_session_under_its_own_tag(harness: _Harness) -> None:
+    # Every step that asks a turn tags it with its own mark, so a session's later steps
+    # rebind it with a new tag: an implementer asked again after a failed validation.
+    for turn, step in enumerate(("run:step-1", "run:step-2"), start=1):
+        harness.sessions.bind(KEY, harness.spec, replace(harness.turn, step_tag=step))
+        result = harness.sessions.resume(KEY, harness.message, f"resume-{turn}")
+        assert isinstance(result, Completed)
+    assert harness.boundary.calls == 3
+
+
+def test_a_new_step_still_cannot_change_the_turn_configuration(harness: _Harness) -> None:
+    harness.sessions.bind(KEY, harness.spec, replace(harness.turn, step_tag="run:step-1"))
+    changed = replace(harness.turn, instructions="other instructions", step_tag="run:step-2")
+    with pytest.raises(SessionConfigurationError, match="already bound"):
+        harness.sessions.bind(KEY, harness.spec, changed)
+
+
 def test_nondurable_key_is_configuration_error(harness: _Harness) -> None:
     with pytest.raises(SessionConfigurationError, match="not durable"):
         harness.sessions.bind(
