@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import math
 import queue
 import re
@@ -63,6 +64,11 @@ _DEFAULT_BUILD_TIMEOUT_SECONDS = DEFAULT_IMAGE_BUILD_TIMEOUT_SECONDS
 _DEFAULT_PUSH_TIMEOUT_SECONDS = 1200.0
 _DEFAULT_VERIFY_TIMEOUT_SECONDS = 60.0
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+#: A Dockerfile ``FROM`` line: its image (after any ``--platform=...`` flag) and its stage name.
+_FROM_LINE = re.compile(
+    r"^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)*(?P<image>\S+)(?:[ \t]+AS[ \t]+(?P<stage>\S+))?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _DIAGNOSTIC_LIMIT = 1000
 DOCKER_OUTPUT_TAIL_CHARACTERS = 64 * 1024
 """Maximum characters retained from each Docker command output stream."""
@@ -821,7 +827,9 @@ def build_task_image(  # noqa: PLR0913
     context, the Dockerfile, and ``base_image``, so an unchanged task finds
     its image already tagged and builds nothing (a build, even a fully cached
     one, re-exports the image, which takes minutes for a large base), and a
-    changed one gets a new tag and Docker's layer cache redoes only what changed. The tag is a
+    changed one gets a new tag and Docker's layer cache redoes only what changed. A present tag
+    whose image no longer starts with the layers of the local image the final ``FROM`` names
+    (rebuilt under the same tag since) is built again too. The tag is a
     local reachability anchor: containerd's image store cannot run the stable
     config digest emitted by ``--iidfile`` when an otherwise untagged image
     has no retained manifest reference. Every call prunes this repository's
@@ -957,7 +965,10 @@ def _build_task_image(dockerfile: Path, *, base_image: str | None, build: _Build
         image_label="task image",
     )
     image_tag = _task_image_tag(dockerfile, base_image)
-    built = _build_and_inspect(target, extra_build_args, build, image_tag=image_tag)
+    built_on = _final_from_image(dockerfile.read_text(encoding="utf-8"), base_image)
+    built = _build_and_inspect(
+        target, extra_build_args, build, image_tag=image_tag, built_on=built_on
+    )
     _prune_superseded_task_tags(build, context, keep_tag=image_tag)
     return built
 
@@ -1269,17 +1280,25 @@ def _timeout_error(
 
 
 def _build_and_inspect(
-    target: _BuildTarget, extra_build_args: Sequence[str], build: _BuildRun, *, image_tag: str
+    target: _BuildTarget,
+    extra_build_args: Sequence[str],
+    build: _BuildRun,
+    *,
+    image_tag: str,
+    built_on: str | None = None,
 ) -> _BuiltImage:
-    """Resolve *image_tag*'s immutable ID, building the Dockerfile to it only when it is absent.
+    """Resolve *image_tag*'s immutable ID, building the Dockerfile to it only when needed.
 
-    The tag is keyed to every build input, so a tag the daemon already has names
-    an image built from exactly these inputs: building again would only send the
-    context, re-check every layer and export the image a second time (minutes
-    for a large base) to arrive at the same ID.
+    The tag is keyed to every build input in the context, so a tag the daemon
+    already has names an image built from exactly these inputs: building again
+    would only send the context, re-check every layer and export the image a
+    second time (minutes for a large base) to arrive at the same ID. The one
+    input the tag cannot key is the image the final stage builds on (*built_on*,
+    a local tag that can be rebuilt under the same name), so a present tag is
+    reused only while it still starts with that image's layers.
     """
     present = _inspect_tag(build, target, image_tag)
-    if present.returncode == 0:
+    if present.returncode == 0 and not _base_replaced(build, target, image_tag, built_on):
         return _BuiltImage(tag=image_tag, image_id=_valid_image_id(present, target))
     build_argv = (
         "docker",
@@ -1320,6 +1339,60 @@ def _inspect_tag(build: _BuildRun, target: _BuildTarget, image_tag: str) -> Dock
     """Run ``docker image inspect`` for the ID of *image_tag*."""
     argv = ("docker", "image", "inspect", "--format", "{{.Id}}", image_tag)
     return _run_docker(build, argv, action="inspecting", target=target)
+
+
+def _final_from_image(dockerfile_text: str, base_image: str | None) -> str | None:
+    """The image the Dockerfile's final stage builds on, or ``None`` when it cannot be named.
+
+    A stage named by an earlier ``FROM ... AS`` resolves to that stage's own
+    image, and ``${BASE_IMAGE}`` to *base_image*. ``scratch`` and an image
+    named through any other build argument are ``None``: there is nothing to
+    check, or no value to check it with.
+    """
+    stages: dict[str, str] = {}
+    image: str | None = None
+    for line in _FROM_LINE.finditer(dockerfile_text):
+        named = line["image"]
+        if base_image is not None:
+            named = named.replace("${BASE_IMAGE}", base_image).replace("$BASE_IMAGE", base_image)
+        image = stages.get(named.lower(), named)
+        if line["stage"] is not None:
+            stages[line["stage"].lower()] = image
+    if image is None or "$" in image or image.lower() == "scratch":
+        return None
+    return image
+
+
+def _base_replaced(
+    build: _BuildRun, target: _BuildTarget, image_tag: str, built_on: str | None
+) -> bool:
+    """Whether *image_tag* no longer starts with the layers of the image it was built on.
+
+    A base that is not in the local daemon cannot be compared (a build would
+    pull it), so it counts as unchanged, as before this check existed.
+    """
+    if built_on is None:
+        return False
+    base = _layers(build, target, built_on)
+    built = _layers(build, target, image_tag)
+    if base is None or built is None:
+        return False
+    return built[: len(base)] != base
+
+
+def _layers(build: _BuildRun, target: _BuildTarget, image: str) -> list[str] | None:
+    """The diff IDs of *image*'s filesystem layers, or ``None`` when it cannot be inspected."""
+    argv = ("docker", "image", "inspect", "--format", "{{json .RootFS.Layers}}", image)
+    inspected = _run_docker(build, argv, action="inspecting", target=target)
+    if inspected.returncode != 0 or inspected.stdout_truncated:
+        return None
+    try:
+        layers = json.loads(inspected.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(layers, list) or not all(isinstance(layer, str) for layer in layers):
+        return None
+    return layers
 
 
 def _valid_image_id(inspected: DockerCommandResult, target: _BuildTarget) -> str:

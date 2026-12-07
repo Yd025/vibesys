@@ -409,7 +409,9 @@ layer, and a task image stays pure enough to serve the evaluator on its own.
 Each image's local tag is keyed on its build inputs, so a daemon that already
 has the tag builds nothing (a build, even a fully cached one, re-exports the
 image, which takes minutes for a large base); a changed input gets a new tag
-and Docker's layer cache redoes only what changed. `vs_agent.api.images`
+and Docker's layer cache redoes only what changed. A task image's tag is reused
+only while it still starts with the layers of the local image its final `FROM`
+names, so rebuilding that image under the same tag rebuilds the task image. `vs_agent.api.images`
 resolves the immutable manifest ID rather than keeping a manifest of its own.
 
 How a run's Dockerfile is generated from its Features, why no devcontainer CLI

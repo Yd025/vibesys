@@ -83,7 +83,12 @@ directory's older tags; a build never removes another task's tags. `<digest>`
 covers the base image and every file the build sends to Docker: the
 Dockerfile, `.dockerignore`, and the build context minus what `.dockerignore`
 excludes. Only `<digest>` decides whether the inputs changed, so a project
-copied elsewhere (as `--runs-dir` does) resumes. The run itself uses the
+copied elsewhere (as `--runs-dir` does) resumes. The one input `<digest>`
+cannot cover is the image a `FROM` line names in the local daemon, which can be
+rebuilt under the same tag (a licensed toolchain image, say). A launch that
+finds the tag therefore reuses it only while it still starts with that image's
+layers, and builds again otherwise. A base the daemon does not hold is not
+compared. The run itself uses the
 image's immutable ID, read once at launch, so a later launch that removes the
 tag cannot affect a running run's agent containers. On resume:
 

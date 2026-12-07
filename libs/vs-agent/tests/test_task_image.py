@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,8 +58,32 @@ class _FakeDockerImageStore:
 
     def __init__(self) -> None:
         self.tags: dict[str, str] = {}
+        self.layers: dict[str, list[str]] = {}
         self.builds: list[str] = []
         self.removed: list[str] = []
+
+    def hold(self, image: str, layers: list[str]) -> None:
+        """Hold *image* (a base a task builds on) with *layers*, replacing any earlier one."""
+        self.layers[image] = layers
+        self.tags[image] = f"sha256:{hashlib.sha256(''.join(layers).encode()).hexdigest()}"
+
+    def _built_on(self, argv: tuple[str, ...]) -> list[str]:
+        """The layers of the image the Dockerfile's last ``FROM`` names, as a daemon resolves it."""
+        text = Path(argv[argv.index("--file") + 1]).read_text(encoding="utf-8")
+        arguments = dict(
+            argv[index + 1].split("=", 1)
+            for index, word in enumerate(argv)
+            if word == "--build-arg"
+        )
+        stages: dict[str, str] = {}
+        image = "scratch"
+        for words in (line.split() for line in text.splitlines()):
+            if words and words[0].upper() == "FROM":
+                named = words[1].replace("${BASE_IMAGE}", arguments.get("BASE_IMAGE", ""))
+                image = stages.get(named, named)
+                if len(words) == 4:
+                    stages[words[3]] = image
+        return list(self.layers.get(image, []))
 
     def run(
         self,
@@ -73,8 +98,18 @@ class _FakeDockerImageStore:
         if normalized[1] == "build":
             tag = normalized[normalized.index("--tag") + 1]
             self.builds.append(tag)
-            self.tags.setdefault(tag, f"sha256:{hashlib.sha256(tag.encode()).hexdigest()}")
+            layers = [*self._built_on(normalized), f"task-layer-of-{tag}"]
+            self.layers[tag] = layers
+            self.tags[tag] = f"sha256:{hashlib.sha256(''.join(layers).encode()).hexdigest()}"
             return DockerCommandResult(args=normalized, returncode=0, stdout="", stderr="")
+        if normalized[1:5] == ("image", "inspect", "--format", "{{json .RootFS.Layers}}"):
+            layers = self.layers.get(normalized[-1])
+            return DockerCommandResult(
+                args=normalized,
+                returncode=0 if layers is not None else 1,
+                stdout=json.dumps(layers) if layers is not None else "",
+                stderr="",
+            )
         if normalized[1] == "image" and normalized[2] == "inspect":
             image_id = self.tags.get(normalized[-1], "")
             return DockerCommandResult(
@@ -125,6 +160,59 @@ def test_a_task_is_built_again_exactly_when_its_inputs_changed(first: str, secon
             build_task_image(dockerfile, command_runner=store, clock=ManualClock(), output=DISCARD)
 
     assert len(store.builds) == (1 if first == second else 2)
+
+
+_BUILT_ON = {
+    "names the base": "FROM local/toolchain:1\n",
+    "names it through a stage": "FROM local/toolchain:1 AS tools\nFROM tools\n",
+    "takes it as BASE_IMAGE": "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n",
+}
+
+
+@pytest.mark.parametrize("dockerfile_text", _BUILT_ON.values(), ids=_BUILT_ON.keys())
+@given(replaced=st.booleans())
+def test_a_task_is_built_again_exactly_when_the_image_it_builds_on_was_replaced(
+    dockerfile_text: str, *, replaced: bool
+) -> None:
+    """A local base rebuilt under the same tag leaves the task's inputs unchanged.
+
+    The task's tag still names the image built on the old base, so reusing it
+    would run the task on the old toolchain.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        dockerfile = Path(directory) / "Dockerfile"
+        dockerfile.write_text(dockerfile_text, encoding="utf-8")
+        store = _FakeDockerImageStore()
+        store.hold("local/toolchain:1", ["base-layer-1"])
+
+        def build() -> str:
+            return build_task_image(
+                dockerfile,
+                base_image="local/toolchain:1",
+                command_runner=store,
+                clock=ManualClock(),
+                output=DISCARD,
+            )
+
+        first = build()
+        if replaced:
+            store.hold("local/toolchain:1", ["base-layer-2"])
+        second = build()
+
+    assert len(store.builds) == (2 if replaced else 1)
+    assert (first != second) is replaced
+
+
+def test_a_base_the_daemon_does_not_hold_reuses_the_existing_tag(tmp_path: Path) -> None:
+    """A base that is not local cannot be compared, so the tag is reused as before."""
+    dockerfile = _task(tmp_path) / "Dockerfile"
+    dockerfile.write_text("FROM registry.example/toolchain:1\n", encoding="utf-8")
+    store = _FakeDockerImageStore()
+
+    for _ in range(2):
+        build_task_image(dockerfile, command_runner=store, clock=ManualClock(), output=DISCARD)
+
+    assert len(store.builds) == 1
 
 
 def test_build_tags_a_changed_task_differently_and_prunes_the_old_tag(tmp_path: Path) -> None:
