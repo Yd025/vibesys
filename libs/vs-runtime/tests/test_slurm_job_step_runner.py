@@ -44,6 +44,7 @@ from vs_runtime.api.slurm_evaluation_stack import (
     plan,
     submission,
 )
+from vs_runtime.api.stage_marks import handle_of_life
 from vs_runtime.api.step_runner import Adopted, CancelSignal, Cleared, ClearUnavailableError
 from vs_runtime.api.testing import StepRunnerContract, StepRunnerUnderTest
 from vs_sandbox.api.slurm import SlurmLedgerAttachment
@@ -558,6 +559,10 @@ def test_a_step_that_reuses_a_finished_submission_launches_nothing(tmp_path: Pat
         assert again.observation.request_id == reusing
         assert again.report.evidence
         assert {item.reused_from for item in again.report.evidence} == {source}
+        # Its own resource: under the source's, core takes the report for the source run's
+        # and the reusing submission never ends, so the comparison it answers never settles.
+        assert again.observation.resource_id == ResourceId(root=handle_of_life(reusing, 0))
+        assert again.observation.resource_id != first.observation.resource_id
         await world.close()
 
     world.run(main())
