@@ -64,11 +64,12 @@ metric = "requests_per_sec"       # the top-level field of that JSON file
   `requires_accuracy = false`, more than one backend, `[environment.modal]`, and in docker
   `docker_in_docker = true` or an accelerator backend other than `cuda`, `rocm` or `trainium`
   (which need the `gpu`, `rocm` and `neuron` resources).
-- `[agent] domain` is one of `llm-serving`, `microservices`, `database`, `kernel-writing`, `cli-tools`
-  or `generic`. `optimize` reads it to find the domain skills the run loads
+- `[agent] domain` is one of `llm-serving`, `microservices`, `database`, `kernel-writing`, `cli-tools`,
+  `fpga-hls` or `generic`. `optimize` reads it to find the domain skills the run loads
   ([domain-plugins](../../optimize/references/domain-plugins.md)), so set the one that fits the code
   and keep `generic`, which loads none, for the rest: `cli-tools` for a locally built native
-  command-line program (with `backends = ["cpu"]`), `kernel-writing` for a compute kernel.
+  command-line program (with `backends = ["cpu"]`), `kernel-writing` for a compute kernel,
+  `fpga-hls` for a Vitis HLS kernel built for an FPGA.
 - Accepted and not read by the CLI: `[agent]`, `[profile]`, `[profile_guided]`, `[resources]`,
   `[workspace]`, `[plan]`, `[[comparison]]`, and `[catalogue]` except `[catalogue.hardware]`.
 - `[agent.tool_revisions]` (optional) pins the commit of a tool a domain skill uses, by the
