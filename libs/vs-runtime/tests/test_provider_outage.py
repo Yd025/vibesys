@@ -42,6 +42,7 @@ from vs_runtime.api.infrastructure import (
     PROVIDER_OUTAGE,
     CapacityHandling,
     FallbackTarget,
+    GateClocks,
     QuotaAction,
     QuotaPolicy,
     RunControlChannel,
@@ -171,7 +172,11 @@ class _Run:
             threads=self.threads,
         )
         install_capacity_gate(
-            client, control=self.control, events=self.sink, handling=self.handling, clock=self.clock
+            client,
+            control=self.control,
+            events=self.sink,
+            handling=self.handling,
+            clocks=GateClocks(epoch=self.clock, run=self.clock),
         )
         return client
 
@@ -499,7 +504,7 @@ def _gate(
         control=control,
         events=sink,
         handling=CapacityHandling.for_policy(policy or QuotaPolicy(), threads, timer),
-        clock=ManualClock(START),
+        clocks=GateClocks(epoch=ManualClock(START), run=ManualClock(START)),
     )
     assert capture.gate is not None
     return capture.gate, timer, sink

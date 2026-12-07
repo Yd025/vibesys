@@ -358,8 +358,13 @@ class PolicyCapacityGate:
         events: AgentEventSink,
         handling: CapacityHandling,
         timer: CapacityTimer,
+        core_now: Callable[[], float],
     ) -> None:
-        """Bind the gate to the run's control channel, event sink, handling and timer."""
+        """Bind the gate to the run's control channel, event sink, handling and timer.
+
+        ``core_now`` reads the clock core counts turn limits on (the run clock, in run
+        seconds), which is not the timer's epoch clock: the hold is reported on it.
+        """
         self._control = control
         self._events = events
         self._policy = handling.policy
@@ -367,6 +372,7 @@ class PolicyCapacityGate:
         self._fallback = handling.fallback
         self._health = handling.health
         self._timer = timer
+        self._core_now = core_now
 
     def turn_served(self, provider: str, model: str | None) -> None:
         """Count a turn the route served, which shows the route is up."""
@@ -390,12 +396,26 @@ class PolicyCapacityGate:
             self._report(context, memory)
 
     def _report(self, context: Attribution, memory: _TurnMemory, *, parked: bool = False) -> None:
-        """Tell the run loop how long the gate has held the turn, for core to credit."""
+        """Tell the run loop how long the gate has held the turn, for core to credit.
+
+        The gate times the hold on its epoch timer, and core compares it with the turn's limit
+        on the run clock, so its instants are moved onto the run clock here; its lengths are
+        the same on both.
+        """
         if context.invocation_id is not None:
+            hold = memory.report(
+                self._outage.budget_seconds, self._outage.resend_grace_seconds, parked=parked
+            )
+            shift = self._core_now() - self._timer.now()
             self._control.note_capacity_hold(
                 context.invocation_id,
-                memory.report(
-                    self._outage.budget_seconds, self._outage.resend_grace_seconds, parked=parked
+                hold.model_copy(
+                    update={
+                        "since": None if hold.since is None else hold.since + shift,
+                        "released_at": None
+                        if hold.released_at is None
+                        else hold.released_at + shift,
+                    }
                 ),
             )
 
@@ -653,23 +673,40 @@ class PolicyCapacityGate:
         raise error
 
 
+@dataclass(frozen=True, slots=True)
+class GateClocks:
+    """The two clocks the capacity gate reads, which a run keeps apart.
+
+    ``epoch`` is the wall clock in seconds since the epoch: provider reset times are on it, and
+    the gate times its waits on it. ``run`` is the clock core counts turn limits on (the run
+    clock, in run seconds): the gate reports each hold's instants on it, so core credits them
+    against the turn's limit on one timeline. A test whose core counts on the epoch passes the
+    same clock twice.
+    """
+
+    epoch: Clock
+    run: Clock
+
+
 def install_capacity_gate(
     client: AgentClientProtocol,
     *,
     control: RunControlChannel,
     events: AgentEventSink,
     handling: CapacityHandling,
-    clock: Clock,
+    clocks: GateClocks,
 ) -> None:
     """Make ``client`` apply the run's quota policy when its provider has no capacity.
 
-    ``clock`` is the time the production timer (the one a ``None`` ``handling.timer`` selects)
-    measures waits on.
+    ``clocks.epoch`` is the time the production timer (the one a ``None`` ``handling.timer``
+    selects) measures waits on; ``clocks.run`` is the one the gate reports holds on.
 
     Every client a run builds goes through here, so a quota stop pauses, waits or fails
     the same way for all of them. A client that cannot take a gate (no ``CapacityGated``
     capability) lets the quota error propagate, as a run without a policy would.
     """
     if isinstance(client, CapacityGated):
-        timer = handling.timer or ControlCapacityTimer(control, clock.now)
-        client.set_capacity_gate(PolicyCapacityGate(control, events, handling, timer))
+        timer = handling.timer or ControlCapacityTimer(control, clocks.epoch.now)
+        client.set_capacity_gate(
+            PolicyCapacityGate(control, events, handling, timer, clocks.run.now)
+        )

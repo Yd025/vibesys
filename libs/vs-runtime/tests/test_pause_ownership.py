@@ -31,6 +31,7 @@ from vs_agent.api import (
 from vs_agent.api.testing import FakeAgentClient
 from vs_runtime.api.infrastructure import (
     CapacityHandling,
+    GateClocks,
     PauseWake,
     QuotaAction,
     QuotaPolicy,
@@ -107,7 +108,7 @@ class _Run:
             control=self.control,
             events=self.sink,
             handling=CapacityHandling.for_policy(self.policy, self.threads),
-            clock=self.clock,
+            clocks=GateClocks(epoch=self.clock, run=self.clock),
         )
         assert capture.gate is not None
         self.gate = capture.gate
