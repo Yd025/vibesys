@@ -274,6 +274,37 @@ def test_the_log_grows_linearly_with_the_advances_of_the_search(items: int) -> N
     assert large <= 2 * small * slack, (small, large)
 
 
+def test_a_search_that_outgrows_a_checkpoint_logs_its_steps_and_resumes_to_the_same_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long run's state outgrows the run log's checkpoint field; the run must go on.
+
+    With the limit below every whole state, the run logs only the first state (which it must)
+    and then steps, at each due checkpoint and at each park. A run killed or paused anywhere then
+    resumes from those steps and ends as the uninterrupted run does.
+    """
+    # The limit is core's (``CHECKPOINT_MAX_BYTES``); lowering it stands in for a long run.
+    monkeypatch.setattr("vs_core._search_log.CHECKPOINT_MAX_BYTES", 1, raising=False)
+    normal = simulate(RestartableWorld(6, changed=False), STEP_LOOP)
+    assert normal.finished
+
+    checkpoints = [
+        r.body.value.strategy.field
+        for r in normal.log_records
+        if r.body is not None and r.body.field == "strategy_advanced"
+    ]
+    assert checkpoints[0] == "checkpoint"
+    assert set(checkpoints[1:]) == {"steps"}, checkpoints
+
+    for action in (Action.PAUSE, Action.KILL):
+        for moment in Moment:
+            for point in normal.interruptions(action, moment):
+                interrupted = normal.interrupt(point)
+                assert interrupted.never_stuck(), (point, interrupted.detail)
+                assert interrupted.every_step_finished_once(), point
+                assert interrupted.matches_uninterrupted(), (point, interrupted.detail)
+
+
 def search_bytes(records: tuple[Record, ...]) -> int:
     return sum(
         len(r.body.value.to_binary())
