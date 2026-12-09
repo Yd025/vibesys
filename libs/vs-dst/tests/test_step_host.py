@@ -289,9 +289,11 @@ def test_a_search_that_outgrows_a_checkpoint_logs_its_steps_and_resumes_to_the_s
     assert normal.finished
 
     checkpoints = [
-        r.body.value.strategy.field
+        strategy.field
         for r in normal.log_records
-        if r.body is not None and r.body.field == "strategy_advanced"
+        if r.body is not None
+        and r.body.field == "strategy_advanced"
+        and (strategy := r.body.value.strategy) is not None
     ]
     assert checkpoints[0] == "checkpoint"
     assert set(checkpoints[1:]) == {"steps"}, checkpoints

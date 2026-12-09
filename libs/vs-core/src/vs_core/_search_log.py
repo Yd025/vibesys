@@ -153,7 +153,7 @@ def advance_search[S: StrategyState, C](  # noqa: PLR0913  # lint-waiver: LW-441
         checkpoint_at = count if whole else progress.checkpoint_at
     strategy = _strategy(advanced.state, changes, whole=whole)
     if whole and changes is not None and _too_big(strategy):
-        strategy, whole = Oneof("steps", changes), False
+        strategy, whole = _strategy(advanced.state, changes, whole=False), False
     record = StrategyAdvanced(
         schema_version=SCHEMA_VERSION,
         proposals=[encode_event(event) for event in taken],
