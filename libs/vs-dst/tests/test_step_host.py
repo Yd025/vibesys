@@ -284,6 +284,7 @@ def test_a_search_that_outgrows_a_checkpoint_logs_its_steps_and_resumes_to_the_s
     resumes from those steps and ends as the uninterrupted run does.
     """
     # The limit is core's (``CHECKPOINT_MAX_BYTES``); lowering it stands in for a long run.
+    # test-isolation: core's limit mirrors a proto rule below the simulated step host, with no seam.
     monkeypatch.setattr("vs_core._search_log.CHECKPOINT_MAX_BYTES", 1, raising=False)
     normal = simulate(RestartableWorld(6, changed=False), STEP_LOOP)
     assert normal.finished
