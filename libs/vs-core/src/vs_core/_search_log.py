@@ -7,6 +7,9 @@ made them, or the state without its proposals. The log keeps the state's journal
 (``SearchDriver.changes``); a whole state is logged at a restart, each time the advance count
 reaches ``CHECKPOINT_GROWTH`` times the last checkpoint's, and when the run parks or ends, so
 the log grows with the steps and a resume after a clean stop restarts from the latest state.
+Those two checkpoints only shorten a restart on changed code: when the whole state no longer fits
+one record's checkpoint (``CHECKPOINT_MAX_BYTES``), the steps are logged instead, which restore
+the same state.
 The fold of core never reads the search's bytes; ``restore`` does, through the driver.
 """
 
@@ -36,6 +39,13 @@ if TYPE_CHECKING:
     from ._step_log import SavedRun
     from .types.kernel import CoreEvent, CoreState, Transition
     from .types.strategy import Decision, StrategyState
+
+CHECKPOINT_MAX_BYTES = 524288
+"""The most bytes one checkpoint may hold: the run log's ``StrategyAdvanced.checkpoint`` rule.
+
+A long run's state outgrows it: the journal keeps every step since the last restart, agent replies
+included. A checkpoint that is only due (by growth, or at a park or end) and would not fit is
+left out, and the advance logs its steps, so the run goes on and restores to the same state."""
 
 CHECKPOINT_GROWTH = 2
 """A whole state is logged when the advance count reaches this multiple of the last checkpoint's.
@@ -136,12 +146,18 @@ def advance_search[S: StrategyState, C](  # noqa: PLR0913  # lint-waiver: LW-441
         changes, whole, checkpoint_at = None, True, count
     else:
         changes = search.changes(progress.state, advanced.state)
-        whole = changes is None or count >= CHECKPOINT_GROWTH * max(progress.checkpoint_at, 1)
+        growth_due = count >= CHECKPOINT_GROWTH * max(progress.checkpoint_at, 1)
+        whole = changes is None or growth_due
+        # A due checkpoint moves the next one on even when it does not fit, so an outgrown
+        # state is encoded at the same doubling cadence and not at every advance.
         checkpoint_at = count if whole else progress.checkpoint_at
+    strategy = _strategy(advanced.state, changes, whole=whole)
+    if whole and changes is not None and _too_big(strategy):
+        strategy, whole = _strategy(advanced.state, changes, whole=False), False
     record = StrategyAdvanced(
         schema_version=SCHEMA_VERSION,
         proposals=[encode_event(event) for event in taken],
-        strategy=_strategy(advanced.state, changes, whole=whole),
+        strategy=strategy,
         wakes=list(advanced.wakes),
         delivered=list(due),
         held=encode_held(advanced.held),
@@ -188,12 +204,20 @@ def _hear_then_offer[S: StrategyState, C](
 
 
 def checkpoint_search[S: StrategyState](progress: Progress[S]) -> Advancing[S] | None:
-    """The record that logs the search's whole state when the run parks or ends; None if it is."""
+    """The record that logs the search's whole state when the run parks or ends.
+
+    None when the log already ends with it, or when it is too big for one checkpoint: the steps
+    the log holds since the last checkpoint restore the same state.
+    """
     if progress.checkpointed:
+        return None
+    strategy = _strategy(progress.state, None, whole=True)
+    if _too_big(strategy):
+        # The steps since the last checkpoint are in the log already and restore this state.
         return None
     record = StrategyAdvanced(
         schema_version=SCHEMA_VERSION,
-        strategy=_strategy(progress.state, None, whole=True),
+        strategy=strategy,
         held=encode_held(progress.held),
     )
     count = progress.advances + 1
@@ -211,6 +235,10 @@ def _strategy(
     if whole or changes is None:
         return Oneof("checkpoint", state.model_dump_json().encode())
     return Oneof("steps", changes)
+
+
+def _too_big(strategy: Oneof) -> bool:
+    return strategy.field == "checkpoint" and len(strategy.value) > CHECKPOINT_MAX_BYTES
 
 
 def _whole_state[S: StrategyState, C](

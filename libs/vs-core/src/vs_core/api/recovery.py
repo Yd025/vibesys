@@ -32,6 +32,7 @@ from vs_core._refusal import RecordRefusal, RecordRefusedError, RefusalReason
 from vs_core._search_events import Translated
 from vs_core._search_log import (
     CHECKPOINT_GROWTH,
+    CHECKPOINT_MAX_BYTES,
     Advancing,
     Progress,
     advance_search,
@@ -78,6 +79,7 @@ from vs_core.types.steps import (
 
 __all__ = [
     "CHECKPOINT_GROWTH",
+    "CHECKPOINT_MAX_BYTES",
     "COMMAND_KINDS",
     "Action",
     "Advancing",
